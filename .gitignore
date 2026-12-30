@@ -1,0 +1,26 @@
+# Python / uv
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Copyrighted / local books & generated artifacts (NEVER commit raw PDFs or EPUBs)
+*.pdf
+*.epub
+data_local/
+out/
+
+# Local scratch, heavy traces, & policy snapshots (keep ledger/trials.jsonl, summary.csv, failed_directions.md, meta_rules.md tracked)
+ledger/traces/
+ledger/policies/
+runs/
+.DS_Store
+.env
+.env.*
+*.pem
+*.key
+colab_adc.json

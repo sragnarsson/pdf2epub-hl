@@ -1,0 +1,47 @@
+{
+  "best_dev_trial": {
+    "dev_score": 0.852417,
+    "dev_train_score": 0.863192,
+    "dev_val_score": 0.813953,
+    "git_commit": "uncommitted",
+    "golden_passed": 20,
+    "golden_total": 20,
+    "hypothesis": "H4: Compress regime-v2 branches and aliases with zero regression",
+    "is_new_best": true,
+    "kind": "compress",
+    "n_samples": 393,
+    "overfit_gap": 0.049239,
+    "p95_latency_ms": 0.0051,
+    "parent_id": "T0003",
+    "pass_rate": 0.852417,
+    "policy": {
+      "ast_nodes": 901,
+      "bytes": 4679,
+      "loc": 68,
+      "sha256": "cd877a6e2e8f67c0c8eea8e76011bd39dae743719425b9d5f933dd3cb0e0a0ef"
+    },
+    "split_regime": "unseen_producer",
+    "status": "kept",
+    "structure_tag": "regime-v2",
+    "timestamp_utc": "2026-12-30T00:59:21Z",
+    "trial_id": "T0004"
+  },
+  "created_utc": "2026-12-30T00:59:22Z",
+  "files": {
+    "policy.py": {
+      "bytes": 4679,
+      "sha256": "cd877a6e2e8f67c0c8eea8e76011bd39dae743719425b9d5f933dd3cb0e0a0ef"
+    }
+  },
+  "forced": false,
+  "git_commit": "uncommitted",
+  "matched_trial_id": "T0004",
+  "matches_best_dev_trial": true,
+  "name": "v1",
+  "policy_metrics": {
+    "ast_nodes": 901,
+    "bytes": 4679,
+    "loc": 68,
+    "sha256": "cd877a6e2e8f67c0c8eea8e76011bd39dae743719425b9d5f933dd3cb0e0a0ef"
+  }
+}
