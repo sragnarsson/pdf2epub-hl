@@ -228,6 +228,80 @@ def _join_lines_dehyphen(lines: list[str]) -> str:
     return out.replace("\u2010", "-")
 
 
+def _render_block_inline_html(blk: ExtractedBlock, body_size: float) -> str:
+    """Render a block's spans preserving bold, italic, inline code, sub/sup, and clean XML."""
+    spans = blk.spans
+    if not spans:
+        return _esc(blk.text)
+    y_mid = (blk.bbox[1] + blk.bbox[3]) * 0.5
+    parts: list[str] = []
+    for idx, s in enumerate(spans):
+        t = s.get("text", "").replace("\u200b", "")
+        if not t:
+            continue
+        if idx > 0:
+            gap = s["bbox"][0] - spans[idx - 1]["bbox"][2]
+            if gap > max(1.6, s["size"] * 0.16) and not t.startswith(" ") and not (
+                parts and parts[-1].endswith(" ")
+            ):
+                parts.append(" ")
+        et = _esc(t)
+        if not et.strip():
+            parts.append(et)
+            continue
+        bfont = s.get("bfont", "").lower()
+        flags = int(s.get("flags", 0))
+        sz = float(s.get("size", body_size))
+        is_mono = any(k in bfont for k in ("mono", "courier", "consolas", "cmtt", "lmtt", "code", "menlo"))
+        is_bold = bool((flags & 16) or ("bold" in bfont) or ("bx" in bfont))
+        is_ital = bool((flags & 2) or ("ital" in bfont) or ("obli" in bfont))
+        sp_mid = (s["bbox"][1] + s["bbox"][3]) * 0.5
+        is_sup = sz <= body_size * 0.80 and (y_mid - sp_mid) >= body_size * 0.18
+        is_sub = sz <= body_size * 0.80 and (sp_mid - y_mid) >= body_size * 0.18
+
+        if is_mono:
+            et = f"<code>{et}</code>"
+        else:
+            if is_bold:
+                et = f"<strong>{et}</strong>"
+            if is_ital:
+                et = f"<em>{et}</em>"
+        if is_sup:
+            et = f"<sup>{et}</sup>"
+        elif is_sub:
+            et = f"<sub>{et}</sub>"
+        parts.append(et)
+    return "".join(parts)
+
+
+def _join_html_lines_dehyphen(blks: list[ExtractedBlock], body_size: float) -> str:
+    """Join wrapped block lines with inline HTML formatting and de-hyphenation."""
+    plain = _join_lines_dehyphen([b.text for b in blks])
+    # If there is no rich inline styling at all, use the exact de-hyphenated plain text
+    has_rich = any(
+        (int(s.get("flags", 0)) & 18)
+        or any(k in s.get("bfont", "").lower() for k in ("bold", "ital", "mono", "courier", "cmtt"))
+        for b in blks
+        for s in b.spans
+    )
+    if not has_rich:
+        return _esc(plain)
+    out = ""
+    for b in blks:
+        seg = _render_block_inline_html(b, body_size).strip()
+        if not seg:
+            continue
+        if not out:
+            out = seg
+            continue
+        if out.endswith("-") and len(out) >= 2 and out[-2].isalpha() and seg[0].islower():
+            last_word = re.split(r"[^A-Za-z]+", out[:-1])[-1].lower()
+            out = (out + seg) if last_word in COMPOUND_HYPHEN_PREFIXES else (out[:-1] + seg)
+        else:
+            out = out + " " + seg
+    return out
+
+
 def _render_snapshot_png(page: pymupdf.Page, rect: pymupdf.Rect, dpi: int = 240) -> bytes:
     """Render a white-card auto-trimmed PNG snapshot for diagrams, tall math, or wide tables."""
     clip = rect & page.rect
@@ -315,15 +389,16 @@ def convert_pdf_to_epub(
     action_counts: dict[str, int] = {}
     images_map: dict[str, bytes] = {}
     chapter_xhtmls: dict[str, str] = {}
-    nav_entries: list[tuple[str, str]] = []
+    nav_entries: list[tuple[str, str, list[tuple[str, str]]]] = []
     state: dict[str, Any] = {}
     snap_counter = 0
 
     for fname, ch_title, start_p, end_p in chapters_spec:
         body_parts: list[str] = [f'<h1 id="top">{_esc(ch_title)}</h1>']
         footnotes_html: list[str] = []
+        sub_nav: list[tuple[str, str]] = []
         fn_counter = 0
-        nav_entries.append((fname, ch_title))
+        sec_counter = 0
 
         for pno in range(start_p, end_p):
             p1 = pno + 1
@@ -387,8 +462,16 @@ def convert_pdf_to_epub(
                     ):
                         h_lines.append(labeled[j][1].text)
                         j += 1
-                    tag = "h2" if blk.obs["font_size_ratio"] >= 1.25 else "h3"
-                    body_parts.append(f"<{tag}>{_esc(_join_lines_dehyphen(h_lines))}</{tag}>")
+                    htext = _join_lines_dehyphen(h_lines)
+                    tag = "h2" if blk.obs["font_size_ratio"] >= 1.20 else "h3"
+                    if tag == "h2" and 3 <= len(htext) <= 100 and htext.lower() != ch_title.lower():
+                        sec_counter += 1
+                        sid = f"sec-{sec_counter}"
+                        body_parts.append(f'<h2 id="{sid}">{_esc(htext)}</h2>')
+                        if len(sub_nav) < 25:
+                            sub_nav.append((f"{fname}#{sid}", htext))
+                    else:
+                        body_parts.append(f"<{tag}>{_esc(htext)}</{tag}>")
                     i = j
                     continue
 
@@ -409,13 +492,13 @@ def convert_pdf_to_epub(
                     continue
 
                 if action == "callout":
-                    c_lines = [blk.text]
+                    c_blks = [blk]
                     j = i + 1
                     while j < len(labeled) and labeled[j][0] == "callout":
-                        c_lines.append(labeled[j][1].text)
+                        c_blks.append(labeled[j][1])
                         j += 1
                     body_parts.append(
-                        f'<aside class="callout"><p>{_esc(_join_lines_dehyphen(c_lines))}</p></aside>'
+                        f'<aside class="callout"><p>{_join_html_lines_dehyphen(c_blks, profile.body_size)}</p></aside>'
                     )
                     i = j
                     continue
@@ -424,7 +507,7 @@ def convert_pdf_to_epub(
                     items_html: list[str] = []
                     j = i
                     while j < len(labeled) and labeled[j][0] == "list_item":
-                        items_html.append(f"<li>{_esc(labeled[j][1].text)}</li>")
+                        items_html.append(f"<li>{_render_block_inline_html(labeled[j][1], profile.body_size)}</li>")
                         j += 1
                     body_parts.append(f'<ul class="book-list">{"".join(items_html)}</ul>')
                     i = j
@@ -436,22 +519,22 @@ def convert_pdf_to_epub(
                     continue
 
                 if action == "footnote":
-                    fn_lines = [blk.text]
+                    fn_blks = [blk]
                     j = i + 1
                     while j < len(labeled) and labeled[j][0] == "footnote" and not labeled[j][1].obs["starts_with_fn_num"]:
-                        fn_lines.append(labeled[j][1].text)
+                        fn_blks.append(labeled[j][1])
                         j += 1
                     fn_counter += 1
                     fid = f"fn-{p1}-{fn_counter}"
                     footnotes_html.append(
                         f'<aside id="{fid}" epub:type="footnote" class="footnote">'
-                        f"<p>{_esc(_join_lines_dehyphen(fn_lines))}</p></aside>"
+                        f"<p>{_join_html_lines_dehyphen(fn_blks, profile.body_size)}</p></aside>"
                     )
                     i = j
                     continue
 
                 # Default: reflowable body paragraph grouping
-                p_lines = [blk.text]
+                p_blks = [blk]
                 j = i + 1
                 while j < len(labeled) and labeled[j][0] == "body":
                     prev_b = labeled[j - 1][1]
@@ -460,10 +543,12 @@ def convert_pdf_to_epub(
                     new_para_indent = cur_b.obs["indent_rel"] > 0.018 and prev_b.text.endswith((".", "!", "?", ":", '"', "”"))
                     if gap > 0.95 or new_para_indent:
                         break
-                    p_lines.append(cur_b.text)
+                    p_blks.append(cur_b)
                     j += 1
-                body_parts.append(f"<p>{_esc(_join_lines_dehyphen(p_lines))}</p>")
+                body_parts.append(f"<p>{_join_html_lines_dehyphen(p_blks, profile.body_size)}</p>")
                 i = j
+
+        nav_entries.append((fname, ch_title, sub_nav))
 
         if footnotes_html:
             body_parts.append('<section class="footnotes"><h3>Notes</h3>' + "\n".join(footnotes_html) + "</section>")
@@ -494,7 +579,35 @@ def convert_pdf_to_epub(
     book_uuid = f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, f'pdf2epub-hl:{book_title}')}"
     epub_path.parent.mkdir(parents=True, exist_ok=True)
 
-    nav_items = "\n".join(f'      <li><a href="{fn}">{_esc(t)}</a></li>' for fn, t in nav_entries)
+    nav_li: list[str] = []
+    ncx_pts: list[str] = []
+    play_order = 0
+    for idx, (fn, t, subs) in enumerate(nav_entries, start=1):
+        play_order += 1
+        if subs:
+            sub_li = "\n".join(f'          <li><a href="{shref}">{_esc(st)}</a></li>' for shref, st in subs)
+            nav_li.append(f'      <li><a href="{fn}">{_esc(t)}</a>\n        <ol>\n{sub_li}\n        </ol>\n      </li>')
+            sub_ncx: list[str] = []
+            for sidx, (shref, st) in enumerate(subs, start=1):
+                play_order += 1
+                sub_ncx.append(
+                    f'      <navPoint id="np-{idx}-{sidx}" playOrder="{play_order}">'
+                    f'<navLabel><text>{_esc(st)}</text></navLabel><content src="{shref}"/></navPoint>'
+                )
+            ncx_pts.append(
+                f'    <navPoint id="np-{idx}" playOrder="{play_order - len(subs)}">'
+                f'<navLabel><text>{_esc(t)}</text></navLabel><content src="{fn}"/>\n'
+                + "\n".join(sub_ncx)
+                + "\n    </navPoint>"
+            )
+        else:
+            nav_li.append(f'      <li><a href="{fn}">{_esc(t)}</a></li>')
+            ncx_pts.append(
+                f'    <navPoint id="np-{idx}" playOrder="{play_order}">'
+                f'<navLabel><text>{_esc(t)}</text></navLabel><content src="{fn}"/></navPoint>'
+            )
+
+    nav_items = "\n".join(nav_li)
     nav_xhtml = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">\n'
@@ -504,10 +617,7 @@ def convert_pdf_to_epub(
         "</ol></nav></body></html>\n"
     )
 
-    ncx_points = "\n".join(
-        f'    <navPoint id="np-{idx}" playOrder="{idx}"><navLabel><text>{_esc(t)}</text></navLabel><content src="{fn}"/></navPoint>'
-        for idx, (fn, t) in enumerate(nav_entries, start=1)
-    )
+    ncx_points = "\n".join(ncx_pts)
     toc_ncx = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">\n'
