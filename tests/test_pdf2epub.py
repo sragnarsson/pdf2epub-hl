@@ -104,3 +104,51 @@ def test_epub_auditor_catches_valid_and_broken_epubs(tmp_path: Path) -> None:
     assert len(res_bad.broken_links) == 1
     assert res_bad.garble_hits["cmsy_mapsto_garble"] == 1
     assert json.dumps(res_bad.garble_hits)
+
+
+def test_monotonic_toc_filters_corrupt_bookmarks() -> None:
+    from pdf2epub.emitter import _monotonic_toc_starts
+
+    corrupt_toc = [
+        [1, "Preface", 4],
+        [1, "Ch 1", 11],
+        [1, "Ch 2 corrupt backjump", 3],
+        [1, "Ch 3 corrupt spike", 231],
+        [1, "Ch 4", 61],
+        [1, "Ch 5", 71],
+        [1, "Ch 6", 123],
+        [1, "Ch 11", 231],
+        [1, "Ch 12", 259],
+    ]
+    starts = _monotonic_toc_starts(corrupt_toc, n_pages=300)
+    pages = [p for p, _ in starts]
+    assert pages == sorted(set(pages))
+    assert pages == [0, 3, 10, 60, 70, 122, 230, 258]
+
+
+def test_qa_scorecard_flags_duplicate_pages(tmp_path: Path) -> None:
+    from pdf2epub.qa import score_epub_quality
+
+    dup_ep = tmp_path / "dup_pages.epub"
+    with zipfile.ZipFile(dup_ep, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        zf.writestr(
+            "OEBPS/content.opf",
+            '<package xmlns="http://www.idpf.org/opf"><manifest>'
+            '<item id="c1" href="ch01.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="c2" href="ch02.xhtml" media-type="application/xhtml+xml"/>'
+            "</manifest></package>",
+        )
+        zf.writestr(
+            "OEBPS/ch01.xhtml",
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body><span id="p-10"/><p>Hello world</p></body></html>',
+        )
+        zf.writestr(
+            "OEBPS/ch02.xhtml",
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body><span id="p-10"/><p>Hello world</p></body></html>',
+        )
+    rep = score_epub_quality(dup_ep)
+    assert rep.dup_page_anchors == 1
+    assert "DUP_PAGES" in rep.flags
+    assert rep.ok is False
+

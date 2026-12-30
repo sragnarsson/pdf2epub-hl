@@ -34,6 +34,7 @@ class EpubAuditResult:
     total_footnotes: int = 0
     total_internal_links: int = 0
     total_text_chars: int = 0
+    dup_page_anchors: int = 0
 
     @property
     def passed(self) -> bool:
@@ -41,6 +42,7 @@ class EpubAuditResult:
             self.valid_mimetype
             and not self.xml_errors
             and not self.dup_ids
+            and self.dup_page_anchors == 0
             and not self.broken_links
             and not self.missing_manifest_files
             and sum(self.garble_hits.values()) == 0
@@ -65,6 +67,8 @@ def audit_epub(epub_path: Path) -> EpubAuditResult:
     total_internal_links = 0
     total_text_chars = 0
     xhtml_files = 0
+    seen_page_anchors: set[str] = set()
+    dup_page_anchors = 0
 
     with zipfile.ZipFile(epub_path, "r") as zf:
         infos = zf.infolist()
@@ -121,6 +125,11 @@ def audit_epub(epub_path: Path) -> EpubAuditResult:
                         if eid in file_ids:
                             dup_ids.append(f"{name}#{eid}")
                         file_ids.add(eid)
+                        if eid.startswith("p-") and eid[2:].isdigit():
+                            if eid in seen_page_anchors:
+                                dup_page_anchors += 1
+                            else:
+                                seen_page_anchors.add(eid)
                     tag = _strip_ns(elem.tag)
                     if tag == "a":
                         href = elem.attrib.get("href", "")
@@ -175,4 +184,5 @@ def audit_epub(epub_path: Path) -> EpubAuditResult:
         total_footnotes=total_footnotes,
         total_internal_links=total_internal_links,
         total_text_chars=total_text_chars,
+        dup_page_anchors=dup_page_anchors,
     )

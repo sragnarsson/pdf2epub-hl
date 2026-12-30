@@ -12,6 +12,7 @@ dependencies = [
 [project.scripts]
 hl = "hl.cli:main"
 pdf2epub = "pdf2epub.cli:main"
+pdf2epub-qa = "pdf2epub.qa:main"
 
 [dependency-groups]
 dev = [

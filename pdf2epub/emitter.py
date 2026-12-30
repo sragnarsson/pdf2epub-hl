@@ -342,6 +342,39 @@ class BuildSummary:
     audit: EpubAuditResult
 
 
+def _monotonic_toc_starts(raw_toc: list[list[Any]], n_pages: int) -> list[tuple[int, str]]:
+    """Extract a strictly increasing chapter-start sequence via LIS so corrupt bookmarks never duplicate pages."""
+    candidates: list[tuple[int, str]] = []
+    for entry in raw_toc:
+        if len(entry) < 3:
+            continue
+        lvl, ttitle, p1 = entry[0], str(entry[1]), int(entry[2])
+        p0 = max(0, p1 - 1)
+        if lvl == 1 and p0 < n_pages:
+            candidates.append((p0, ttitle.strip() or f"Section {len(candidates) + 1}"))
+    if not candidates:
+        return [(p0, f"Part {i + 1}") for i, p0 in enumerate(range(0, n_pages, 30))]
+
+    # Longest strictly increasing subsequence on page start index p0
+    m = len(candidates)
+    dp = [1] * m
+    parent = [-1] * m
+    for i in range(m):
+        for j in range(i):
+            if candidates[j][0] < candidates[i][0] and dp[j] + 1 > dp[i]:
+                dp[i] = dp[j] + 1
+                parent[i] = j
+    best_i = max(range(m), key=lambda idx: dp[idx])
+    chosen: list[tuple[int, str]] = []
+    while best_i != -1:
+        chosen.append(candidates[best_i])
+        best_i = parent[best_i]
+    chosen.reverse()
+    if chosen[0][0] > 0:
+        chosen.insert(0, (0, "Front Matter"))
+    return chosen
+
+
 def convert_pdf_to_epub(
     pdf_path: Path,
     epub_path: Path,
@@ -362,22 +395,10 @@ def convert_pdf_to_epub(
     book_author = (author or meta.get("author") or "Unknown Author").strip() or "Unknown Author"
     n_pages = min(len(doc), max_pages) if max_pages else len(doc)
 
-    # Determine chapter split pages from top-level PDF TOC (fallback: every 30 pages)
-    raw_toc = doc.get_toc()
-    split_starts: list[tuple[int, str]] = []
-    seen_starts: set[int] = set()
-    for lvl, ttitle, p1 in raw_toc:
-        p0 = max(0, p1 - 1)
-        if lvl == 1 and p0 < n_pages and p0 not in seen_starts:
-            split_starts.append((p0, ttitle.strip() or f"Section {len(split_starts) + 1}"))
-            seen_starts.add(p0)
-    if not split_starts:
-        for p0 in range(0, n_pages, 30):
-            split_starts.append((p0, f"Part {len(split_starts) + 1}"))
-    elif split_starts[0][0] > 0:
-        split_starts.insert(0, (0, "Front Matter"))
+    # Determine strictly monotonic chapter split pages from top-level PDF TOC
+    split_starts = _monotonic_toc_starts(doc.get_toc(), n_pages)
 
-    # Build chapter ranges
+    # Build chapter ranges (guaranteed disjoint partition of [0, n_pages))
     chapters_spec: list[tuple[str, str, int, int]] = []
     for idx, (start_p, ch_title) in enumerate(split_starts):
         end_p = split_starts[idx + 1][0] if idx + 1 < len(split_starts) else n_pages
@@ -452,6 +473,23 @@ def convert_pdf_to_epub(
                     continue
 
                 if action == "heading":
+                    # Recombine orphaned 1-letter uppercase drop-caps (e.g. "I" + "t's Monday...")
+                    if (
+                        len(blk.text) == 1
+                        and blk.text.isalpha()
+                        and blk.text.isupper()
+                        and i + 1 < len(labeled)
+                        and labeled[i + 1][0] == "body"
+                        and labeled[i + 1][1].text
+                        and labeled[i + 1][1].text[0].islower()
+                    ):
+                        nxt = labeled[i + 1][1]
+                        nxt.text = blk.text + nxt.text
+                        if nxt.spans:
+                            nxt.spans[0]["text"] = blk.text + nxt.spans[0]["text"]
+                        i += 1
+                        continue
+
                     h_lines = [blk.text]
                     j = i + 1
                     while (
@@ -463,6 +501,11 @@ def convert_pdf_to_epub(
                         h_lines.append(labeled[j][1].text)
                         j += 1
                     htext = _join_lines_dehyphen(h_lines)
+                    # Multi-line bold lead-in paragraphs (>3 lines or >140 chars) stay styled prose
+                    if len(h_lines) > 3 or len(htext) > 140:
+                        body_parts.append(f"<p><strong>{_esc(htext)}</strong></p>")
+                        i = j
+                        continue
                     tag = "h2" if blk.obs["font_size_ratio"] >= 1.20 else "h3"
                     if tag == "h2" and 3 <= len(htext) <= 100 and htext.lower() != ch_title.lower():
                         sec_counter += 1

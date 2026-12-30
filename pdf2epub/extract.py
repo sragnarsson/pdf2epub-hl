@@ -279,6 +279,10 @@ class DocProfile:
     is_scanned_pdf: bool = False
     full_raster_page_ratio: float = 0.0
     median_page_chars: int = 0
+    even_body_x0: float = 0.0
+    odd_body_x0: float = 0.0
+    even_body_x1: float = 0.0
+    odd_body_x1: float = 0.0
 
 
 @dataclass
@@ -367,7 +371,12 @@ def extract_doc_profile(doc: pymupdf.Document) -> DocProfile:
     else:
         body_font, body_size = "unknown", 10.0
 
-    # Second pass on sampled pages to find body margin x0 / x1.
+    # Second pass on sampled pages to find body margin x0 / x1 (separately for even/odd pages
+    # to handle twosided recto/verso book binding gutters without inflating indent_rel!).
+    even_x0s: list[float] = []
+    odd_x0s: list[float] = []
+    even_x1s: list[float] = []
+    odd_x1s: list[float] = []
     for pno in sample_indices:
         page = doc[pno]
         ph = float(page.rect.height)
@@ -386,9 +395,19 @@ def extract_doc_profile(doc: pymupdf.Document) -> DocProfile:
                 if abs(avg_sz - body_size) <= 0.8 and (bx1 - bx0) > page_w * 0.45:
                     body_x0s.append(bx0)
                     body_x1s.append(bx1)
+                    if pno % 2 == 0:
+                        even_x0s.append(bx0)
+                        even_x1s.append(bx1)
+                    else:
+                        odd_x0s.append(bx0)
+                        odd_x1s.append(bx1)
 
     body_x0 = sorted(body_x0s)[len(body_x0s) // 10] if body_x0s else page_w * 0.12
     body_x1 = sorted(body_x1s)[int(len(body_x1s) * 0.9)] if body_x1s else page_w * 0.88
+    even_body_x0 = sorted(even_x0s)[len(even_x0s) // 10] if len(even_x0s) >= 3 else body_x0
+    odd_body_x0 = sorted(odd_x0s)[len(odd_x0s) // 10] if len(odd_x0s) >= 3 else body_x0
+    even_body_x1 = sorted(even_x1s)[int(len(even_x1s) * 0.9)] if len(even_x1s) >= 3 else body_x1
+    odd_body_x1 = sorted(odd_x1s)[int(len(odd_x1s) * 0.9)] if len(odd_x1s) >= 3 else body_x1
 
     # Detect recurring header/footer y-bands if >= 25% of sampled pages have top/bottom lines.
     min_rep = max(3, int(len(sample_indices) * 0.25))
@@ -433,6 +452,10 @@ def extract_doc_profile(doc: pymupdf.Document) -> DocProfile:
         is_scanned_pdf=is_scanned_pdf,
         full_raster_page_ratio=full_raster_ratio,
         median_page_chars=med_chars,
+        even_body_x0=even_body_x0,
+        odd_body_x0=odd_body_x0,
+        even_body_x1=even_body_x1,
+        odd_body_x1=odd_body_x1,
     )
 
 
@@ -826,8 +849,10 @@ def extract_page_blocks(
         starts_with_fn_num = bool(starts_with_sup_num or FN_NUM_RE.match(clean_text))
 
         # Protect short left-margin trailing prose lines from diagram bbox swallowing
-        indent_rel = round((bx0 - profile.body_x0) / max(1.0, pw), 4)
-        right_indent_rel = round((profile.body_x1 - bx1) / max(1.0, pw), 4)
+        page_x0 = (profile.even_body_x0 if page_idx % 2 == 0 else profile.odd_body_x0) or profile.body_x0
+        page_x1 = (profile.even_body_x1 if page_idx % 2 == 0 else profile.odd_body_x1) or profile.body_x1
+        indent_rel = round((bx0 - page_x0) / max(1.0, pw), 4)
+        right_indent_rel = round((page_x1 - bx1) / max(1.0, pw), 4)
         font_size_ratio = round(avg_size / max(1.0, profile.body_size), 3)
         is_short_left_prose = bool(
             abs(indent_rel) <= 0.045
